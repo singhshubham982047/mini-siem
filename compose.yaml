@@ -68,6 +68,7 @@ services:
     command: ["python", "-m", "app.run_real_auth_collector"]
     volumes:
       - /var/log/auth.log:/host_logs/auth.log:ro
+      - collector_state:/collector_state
     depends_on:
       init:
         condition: service_completed_successfully
@@ -76,3 +77,4 @@ services:
 volumes:
   postgres_data:
   demo_logs:
+  collector_state:

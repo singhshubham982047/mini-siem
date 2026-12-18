@@ -1,3 +1,4 @@
+
 from datetime import datetime
 from typing import Optional
 
@@ -40,7 +41,6 @@ class LogSourceRepository:
         name: str,
     ) -> Optional[LogSource]:
         statement = select(LogSource).where(LogSource.name == name)
-
         return db.scalar(statement)
 
     @staticmethod
@@ -48,7 +48,6 @@ class LogSourceRepository:
         db: Session,
     ) -> list[LogSource]:
         statement = select(LogSource).order_by(LogSource.id)
-
         return list(db.scalars(statement).all())
 
 
@@ -71,6 +70,7 @@ class EventRepository:
         status: Optional[str] = None,
         severity: str = "low",
         message: Optional[str] = None,
+        ingestion_key: Optional[str] = None,
         log_source_id: Optional[int] = None,
     ) -> Event:
         event = Event(
@@ -87,6 +87,7 @@ class EventRepository:
             severity=severity,
             message=message,
             raw_log=raw_log,
+            ingestion_key=ingestion_key,
             log_source_id=log_source_id,
         )
 
@@ -102,7 +103,6 @@ class EventRepository:
         limit: int = 100,
     ) -> list[Event]:
         statement = select(Event).order_by(desc(Event.timestamp)).limit(limit)
-
         return list(db.scalars(statement).all())
 
     @staticmethod
@@ -205,5 +205,4 @@ class DetectionRuleRepository:
         db: Session,
     ) -> list[DetectionRule]:
         statement = select(DetectionRule).where(DetectionRule.enabled.is_(True))
-
         return list(db.scalars(statement).all())

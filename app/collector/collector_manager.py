@@ -1,16 +1,27 @@
+import hashlib
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.collector.file_watcher import FileWatcher
+from app.database.models import Event
 from app.database.repository import EventRepository
 from app.detection.engine import DetectionEngine
 from app.parser.auth_parser import AuthLogParser
 
 
+def make_ingestion_key(
+    log_source_id: int,
+    file_id: str,
+    offset: int,
+) -> str:
+    identity = f"{log_source_id}:{file_id}:{offset}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
 class CollectorManager:
-    """
-    Connects the file watcher, parser, database,
-    and detection engine.
-    """
+    """Connect the file watcher, parser, database, and detection engine."""
 
     def __init__(
         self,
@@ -28,26 +39,26 @@ class CollectorManager:
             poll_interval=0.5,
         )
 
-    def process_log_line(self, raw_log: str):
-        """
-        Process one newly received log line.
-
-        Errors are caught per line so that a single bad
-        event never stops the collector.
-        """
+    def process_log_line(
+        self,
+        raw_log: str,
+        file_id: str,
+        offset: int,
+    ) -> bool:
+        """Process a log line and report whether it was handled successfully."""
 
         print(f"\nNew log: {raw_log}")
 
-        # 1. Parse the raw log
+        # 1. Parse the log
         try:
             parsed_event = AuthLogParser.parse(raw_log)
         except Exception as exc:
-            print(f"Parser error, line skipped: {exc}")
-            return
+            print(f"Parser error; line will be retried: {exc}")
+            return False
 
         if parsed_event is None:
             print("Log ignored: unsupported format")
-            return
+            return True
 
         print(
             f"Parsed event: "
@@ -57,22 +68,64 @@ class CollectorManager:
             f"src_ip={parsed_event['src_ip']}"
         )
 
-        # 2. Store the parsed event
+        # 2. Generate a stable identity for this file record
+        ingestion_key = make_ingestion_key(
+            self.log_source_id,
+            file_id,
+            offset,
+        )
+
+        # 3. Store the event
         try:
             event = EventRepository.create(
                 db=self.db,
                 log_source_id=self.log_source_id,
+                ingestion_key=ingestion_key,
                 **parsed_event,
             )
-            event_id = event.id
+
+        except IntegrityError as exc:
+            self.db.rollback()
+
+            if "uq_events_ingestion_key" not in str(exc.orig):
+                print(f"Database error; line will be retried: {exc}")
+                return False
+
+            print("Duplicate log record found; retrieving stored event.")
+
+            try:
+                event = self.db.scalars(
+                    select(Event).where(
+                        Event.ingestion_key == ingestion_key
+                    )
+                ).first()
+
+                if event is None:
+                    print(
+                        "Stored event could not be retrieved; "
+                        "line will be retried."
+                    )
+                    return False
+
+            except Exception as lookup_exc:
+                self.db.rollback()
+                print(
+                    f"Could not retrieve stored event; "
+                    f"line will be retried: {lookup_exc}"
+                )
+                return False
+
+            print(f"Reusing stored event ID={event.id}.")
+
         except Exception as exc:
             self.db.rollback()
-            print(f"Database error, event not stored: {exc}")
-            return
+            print(f"Database error; line will be retried: {exc}")
+            return False
 
-        print(f"Event stored in PostgreSQL: ID={event_id}")
+        event_id = event.id
+        print(f"Processing event ID={event_id}")
 
-        # 3. Run detection rules
+        # 4. Run detection
         try:
             alerts = DetectionEngine.process_event(
                 db=self.db,
@@ -80,10 +133,13 @@ class CollectorManager:
             )
         except Exception as exc:
             self.db.rollback()
-            print(f"Detection error for event ID={event_id}: {exc}")
-            return
+            print(
+                f"Detection error for event ID={event_id}; "
+                f"line will be retried: {exc}"
+            )
+            return False
 
-        # 4. Report generated alerts
+        # 5. Report generated alerts
         for alert in alerts:
             print("\n🚨 ALERT GENERATED")
             print(f"  Rule: {alert.rule_name}")
@@ -91,18 +147,13 @@ class CollectorManager:
             print(f"  Source IP: {alert.src_ip}")
             print(f"  Title: {alert.title}")
 
+        return True
+
     def start(self):
-        """
-        Start collecting logs.
-        """
-
+        """Start collecting logs."""
         print(f"Starting collector for: {self.file_path}")
-
         self.watcher.start()
 
     def stop(self):
-        """
-        Stop collecting logs.
-        """
-
+        """Stop collecting logs."""
         self.watcher.stop()

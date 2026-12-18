@@ -24,6 +24,7 @@ venv/
 *.log
 *.backup
 *.bkp
+*.bak
 # Editor and OS files
 .vscode/
 .idea/
